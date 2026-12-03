@@ -1,0 +1,34 @@
+From 60c35fce75d40643157b9c3fd66dbf4b42d9ad63 Mon Sep 17 00:00:00 2001
+From: Anders da Silva Rytter Hansen <gitnf@a.rytter.me>
+Date: Wed, 2 Dec 2026 14:24:50 -0300
+Subject: [PATCH] UBUNTU-EL: exclude linux/apparmor.h from UAPI header syntax
+ test
+
+Ubuntu's downstream AppArmor notification UAPI uses C++ comments and
+libc types, which cannot pass the in-build C90 hdrtest that kbuild runs
+unconditionally (always-y) in 7.0. The header is still exported and
+installed; it is simply excluded from the syntax test, matching
+upstream's idiom for non-conforming exported headers.
+
+Required to build the Ubuntu source tree with the EL-style packaging.
+---
+ usr/include/Makefile | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/usr/include/Makefile b/usr/include/Makefile
+index 6d86a53c6..d133a30ab 100644
+--- a/usr/include/Makefile
++++ b/usr/include/Makefile
+@@ -17,6 +17,9 @@ override c_flags = $(KBUILD_USERCFLAGS) $(UAPI_CFLAGS) -Wp,-MMD,$(depfile) -I $(
+ #
+ # Sorted alphabetically.
+ no-header-test += asm/ucontext.h
++# Ubuntu-specific AppArmor notification UAPI uses non-C90 constructs;
++# it is still exported, just not syntax-tested during the kernel build.
++no-header-test += linux/apparmor.h
+ no-header-test += drm/vmwgfx_drm.h
+ no-header-test += linux/am437x-vpfe.h
+ no-header-test += linux/coda.h
+-- 
+2.52.0
+

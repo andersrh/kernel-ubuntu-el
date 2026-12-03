@@ -1,0 +1,31 @@
+From eb2bad5a9add9b00ec624a6ca17a3e0d3faeb795 Mon Sep 17 00:00:00 2001
+From: Anders da Silva Rytter Hansen <gitnf@a.rytter.me>
+Date: Wed, 2 Dec 2026 14:33:01 -0300
+Subject: [PATCH] UBUNTU-EL: fix min_sz_region typo in damon_set_regions()
+
+Ubuntu's 7.0 stable merge left damon_set_regions() referencing an
+undeclared 'min_sz_region' instead of the function parameter
+'min_region_sz'. The typo only breaks the build when CONFIG_DAMON is
+enabled, which the EL10 config (unlike Ubuntu's own) does.
+---
+ mm/damon/core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/mm/damon/core.c b/mm/damon/core.c
+index 229b9d12e..905d15f24 100644
+--- a/mm/damon/core.c
++++ b/mm/damon/core.c
+@@ -221,8 +221,8 @@ int damon_set_regions(struct damon_target *t, struct damon_addr_range *ranges,
+ 	for (i = 0; i < nr_ranges; i++) {
+ 		unsigned long start, end;
+ 
+-		start = ALIGN_DOWN(ranges[i].start, min_sz_region);
+-		end = ALIGN(ranges[i].end, min_sz_region);
++		start = ALIGN_DOWN(ranges[i].start, min_region_sz);
++		end = ALIGN(ranges[i].end, min_region_sz);
+ 		if (start >= end)
+ 			return -EINVAL;
+ 		if (i > 0 && last_end > start)
+-- 
+2.52.0
+

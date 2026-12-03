@@ -1,0 +1,20 @@
+# --- lokal test-harness (beholdes på disken, hører ikke i repoet) ---
+# VM/bootc-testværktøj: image-build, auto-resume, checkpoint-state
+.devin/
+deploy/
+ci/build-test-image.sh
+
+# --- build output ---
+build/
+linux-ubuntu-7.0/
+reference/
+
+# --- config-analyseartefakter (outputs, ikke inputs) ---
+config/config-report.txt
+config/el10-6.12.0-211.74.2.config
+config/new-active-since-el-config.txt
+config/ubuntu-annotations-not-in-final.txt
+
+# python caches
+__pycache__/
+*.pyc

@@ -1,0 +1,172 @@
+name: Build kernel-ubuntu70 for EL10
+
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  push:
+    paths:
+      - 'ci/**'
+      - 'patches/**'
+      - 'config/**'
+      - 'packaging/**'
+      - '.forgejo/workflows/build.yml'
+  workflow_dispatch:
+
+env:
+  RPM_GROUP: kernel-ubuntu-el
+  UBUNTU_KERNEL_GIT: https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute
+  UBUNTU_SERIES: '7.0'
+
+jobs:
+  build:
+    runs-on: almalinux-10
+    timeout-minutes: 480
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          dnf install -y epel-release
+          dnf install -y rpm-build rpmdevtools mock curl python3 git zstd cpio tar
+
+      - name: Find latest Ubuntu kernel tag
+        id: tag
+        run: |
+          bash ci/latest-ubuntu-tag.sh "$UBUNTU_SERIES" | tee /tmp/taginfo
+          grep '^tag=' /tmp/taginfo >> "$GITHUB_OUTPUT"
+          grep '^abi=' /tmp/taginfo >> "$GITHUB_OUTPUT"
+
+      - name: Check if already built
+        id: check
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+        run: |
+          python3 ci/registry-check.py \
+            "${{ steps.tag.outputs.abi }}" "$FORCE" \
+            "${{ github.server_url }}" "${{ github.repository_owner }}" | tee /tmp/regcheck
+          cat /tmp/regcheck >> "$GITHUB_OUTPUT"
+          if grep -q '^build=false' /tmp/regcheck; then
+            echo "Ubuntu ABI ${{ steps.tag.outputs.abi }} is already in the repo, nothing to do"
+          fi
+
+      - name: Shallow clone Ubuntu kernel tag
+        if: steps.check.outputs.build == 'true'
+        run: |
+          git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" \
+            "$UBUNTU_KERNEL_GIT" "$HOME/ubuntu-src"
+          echo "cloned ${{ steps.tag.outputs.tag }}"
+
+      - name: Prepare versions and sources
+        if: steps.check.outputs.build == 'true'
+        run: |
+          cd "$HOME/ubuntu-src"
+          mm="$(make -s kernelversion 2>/dev/null || awk '/^VERSION =/{v=$3}/^PATCHLEVEL =/{p=$3}/^SUBLEVEL =/{s=$3} END{print v"."p"."s}' Makefile)"
+          series="$(echo "$mm" | cut -d. -f1-2)"
+          patch="$(echo "$mm" | cut -d. -f3)"
+          echo "upstream kernel version: $mm"
+          cd "$GITHUB_WORKSPACE"
+          bash ci/write-versions.sh \
+            "${{ steps.tag.outputs.tag }}" "${{ steps.tag.outputs.abi }}" \
+            "$series" "$patch" "${{ steps.check.outputs.buildid }}"
+          UBUNTU_SRC="$HOME/ubuntu-src" bash ci/prepare-rpm-sources.sh
+
+      - name: Build SRPM
+        if: steps.check.outputs.build == 'true'
+        run: |
+          rpmdev-setuptree
+          rpmbuild -bs \
+            --define "_topdir $HOME/rpmbuild" \
+            --define "_sourcedir $GITHUB_WORKSPACE/build/sources" \
+            --define "_specdir $GITHUB_WORKSPACE/build/specs" \
+            --define "dist .el10" \
+            --with vanilla \
+            --without debug --without debuginfo --without realtime \
+            --without x86_64_minimal --without efiuki \
+            --without perf --without libperf --without tools --without selftests \
+            --without doc --without headers --without cross_headers \
+            --without configchecks \
+            build/specs/kernel-ubuntu70.spec
+          ls -la ~/rpmbuild/SRPMS
+
+      - name: Enable swap
+        if: steps.check.outputs.build == 'true'
+        continue-on-error: true
+        run: |
+          for i in 0 1 2 3; do [ -b /dev/loop$i ] || mknod /dev/loop$i b 7 $i; done
+          fallocate -l 16G /swapfile.img || truncate -s 16G /swapfile.img
+          chmod 600 /swapfile.img
+          dev=$(losetup -f --show /swapfile.img)
+          chmod 600 "$dev"
+          mkswap "$dev"
+          swapon "$dev"
+          echo "$dev" > /tmp/swap.dev
+          swapon --show
+          free -m
+
+      - name: Configure mock
+        if: steps.check.outputs.build == 'true'
+        run: |
+          usermod -aG mock "$(whoami)" || true
+          cat > /etc/mock/kernel-ubuntu-el.cfg <<MOCKEOF
+          include('/etc/mock/alma+epel-10-x86_64.cfg')
+          config_opts['root'] = 'kernel-ubuntu-el'
+          config_opts['rpmbuild_networking'] = True
+          config_opts['use_host_resolv'] = True
+          config_opts['print_main_output'] = True
+          config_opts['dnf4_common_opts'] += ['--setopt=tsflags=nocaps']
+          config_opts['dnf5_common_opts'] += ['--setopt=tsflags=nocaps']
+          config_opts['macros']['%_smp_mflags'] = '-j$(nproc)'
+          MOCKEOF
+          sed -i 's/^          //' /etc/mock/kernel-ubuntu-el.cfg
+
+      - name: Build with mock
+        if: steps.check.outputs.build == 'true'
+        run: |
+          mock --root kernel-ubuntu-el --scrub=all || true
+          mock --root kernel-ubuntu-el --init
+          mkdir -p "$HOME/mock-results"
+          ( while sleep 300; do echo "[heartbeat $(date +%T)] $(uptime | sed 's/.*load/load/') | $(free -m | awk '/Mem:/{print "mem used "$3"/"$2" MB"}')"; done ) &
+          HEARTBEAT_PID=$!
+          trap 'kill $HEARTBEAT_PID 2>/dev/null || true' EXIT
+          mock --root kernel-ubuntu-el \
+            --resultdir "$HOME/mock-results" \
+            --no-clean --no-cleanup-after \
+            --rpmbuild-opts="--with vanilla --without debug --without debuginfo --without realtime --without x86_64_minimal --without efiuki --without perf --without libperf --without tools --without selftests --without doc --without headers --without cross_headers --without configchecks" \
+            --rebuild ~/rpmbuild/SRPMS/kernel-ubuntu70-*.src.rpm
+          ls -la "$HOME/mock-results"
+
+      - name: Show build failure details
+        if: failure()
+        run: |
+          for f in build.log root.log; do
+            echo "===== tail of $f ====="
+            tail -n 150 "$HOME/mock-results/$f" 2>/dev/null || true
+          done
+
+      - name: Sign RPMs
+        if: steps.check.outputs.build == 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: bash ci/sign-rpms.sh "$HOME/mock-results"
+
+      - name: Upload to Forgejo RPM registry
+        if: steps.check.outputs.build == 'true'
+        env:
+          FORGEJO_TOKEN: ${{ secrets.PACKAGE_TOKEN }}
+        run: |
+          find "$HOME/mock-results" -name '*.rpm' ! -name '*.src.rpm' | sort | while read -r rpm; do
+            echo "uploading $(basename "$rpm")"
+            curl --fail-with-body --silent --show-error \
+              --user "${{ github.repository_owner }}:${FORGEJO_TOKEN}" \
+              --upload-file "$rpm" \
+              "${{ github.server_url }}/api/packages/${{ github.repository_owner }}/rpm/${RPM_GROUP}/upload"
+          done
+
+      - name: Clean up
+        if: always()
+        run: |
+          if [ -f /tmp/swap.dev ]; then swapoff "$(cat /tmp/swap.dev)" || true; losetup -d "$(cat /tmp/swap.dev)" || true; fi
+          if [ -f /tmp/gnupghome.path ]; then rm -rf "$(cat /tmp/gnupghome.path)" /tmp/gnupghome.path; fi
+          rm -rf ~/mock-results ~/rpmbuild/SRPMS/* ~/ubuntu-src /swapfile.img /tmp/swap.dev ~/.rpmmacros

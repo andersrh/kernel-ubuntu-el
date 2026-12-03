@@ -1,0 +1,118 @@
+name: sign-latest
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version to re-sign (default: latest kernel version in the registry)'
+        required: false
+        default: ''
+
+env:
+  RPM_GROUP: kernel-ubuntu-el
+
+jobs:
+  sign:
+    runs-on: almalinux-10
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: dnf install -y rpm-sign gnupg2 python3 curl
+
+      - name: List registry packages
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          mkdir -p "$HOME/signing"
+          echo "$HOME/signing" > /tmp/sign-dir
+          python3 ci/registry-latest.py \
+            "${{ github.server_url }}" "${{ github.repository_owner }}" "$VERSION" \
+            > /tmp/pkg-files.txt
+          cat /tmp/pkg-files.txt
+
+      - name: Download packages
+        run: |
+          DL_DIR="$(cat /tmp/sign-dir)"
+          base="${{ github.server_url }}/api/packages/${{ github.repository_owner }}/rpm/${RPM_GROUP}"
+          while read -r name version arch filename; do
+            echo "downloading $filename"
+            curl -fL --retry 3 -o "$DL_DIR/$filename" \
+              "$base/package/$name/$version/$arch"
+          done < /tmp/pkg-files.txt
+          ls -la "$DL_DIR"
+
+      - name: Sign packages
+        id: sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          DL_DIR="$(cat /tmp/sign-dir)"
+          if bash ci/sign-rpms.sh --verify-only "$DL_DIR"; then
+            echo "all packages are already signed, nothing to replace"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            bash ci/sign-rpms.sh "$DL_DIR"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Replace packages in registry
+        if: steps.sign.outputs.skip != 'true'
+        env:
+          FORGEJO_TOKEN: ${{ secrets.PACKAGE_TOKEN }}
+        run: |
+          DL_DIR="$(cat /tmp/sign-dir)"
+          base="${{ github.server_url }}/api/packages/${{ github.repository_owner }}/rpm/${RPM_GROUP}"
+          count=0
+          undeleted=()
+          missing=()
+          while read -r name version arch filename; do
+            if ! curl --fail-with-body --silent --show-error -X DELETE \
+                --user "${{ github.repository_owner }}:${FORGEJO_TOKEN}" \
+                "$base/package/$name/$version/$arch"; then
+              echo "ERROR: could not delete $filename (old file left in registry)"
+              undeleted+=("$filename")
+              continue
+            fi
+            ok=0
+            for attempt in 1 2 3; do
+              if curl --fail-with-body --silent --show-error \
+                  --user "${{ github.repository_owner }}:${FORGEJO_TOKEN}" \
+                  --upload-file "$DL_DIR/$filename" "$base/upload"; then
+                ok=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "upload attempt $attempt failed for $filename, retrying"
+                sleep 5
+              fi
+            done
+            if [ "$ok" -eq 0 ]; then
+              echo "ERROR: upload failed after 3 attempts: $filename"
+              missing+=("$filename")
+            else
+              count=$((count+1))
+            fi
+          done < /tmp/pkg-files.txt
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "FAILED: these packages were deleted but could not be re-uploaded and are now MISSING from the registry:"
+            printf '  %s\n' "${missing[@]}"
+          fi
+          if [ "${#undeleted[@]}" -gt 0 ]; then
+            echo "FAILED: these packages could not be deleted (old files still in the registry):"
+            printf '  %s\n' "${undeleted[@]}"
+          fi
+          if [ "${#missing[@]}" -gt 0 ] || [ "${#undeleted[@]}" -gt 0 ]; then
+            exit 1
+          fi
+          echo "replaced $count packages"
+
+      - name: Clean up
+        if: always()
+        run: |
+          if [ -f /tmp/sign-dir ]; then rm -rf "$(cat /tmp/sign-dir)" /tmp/sign-dir; fi
+          if [ -f /tmp/gnupghome.path ]; then rm -rf "$(cat /tmp/gnupghome.path)" /tmp/gnupghome.path; fi
+          rm -f ~/.rpmmacros /tmp/pkg-files.txt
