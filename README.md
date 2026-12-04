@@ -60,6 +60,10 @@ packages as they appear.
 
 - **Source**: pristine Ubuntu kernel git tag (`git.launchpad.net` resolute),
   shallow-cloned in CI. The tarball is the unmodified tag content.
+  Version selection follows what Ubuntu actually publishes to users
+  (the Release/Updates/Security archive pockets, queried via the Launchpad
+  API) - never the newest git tag, which runs ahead while uploads sit in
+  -proposed.
 - **Downstream changes**: carried as proper RPM patches in `patches/`, applied
   in the spec's `%prep` - never baked into the tarball.
 - **Config**: `config/kernel-x86_64.config` = Ubuntu's own flattened amd64
