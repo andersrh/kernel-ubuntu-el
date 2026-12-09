@@ -40,15 +40,28 @@ if [ "$MODE" = ubuntu ]; then
     # - Canonical's signing cert placeholders reference files injected only
     #   in Ubuntu's own build environment; they do not exist in the public
     #   tree and would fail the build. Empty matches EL10's stock setting.
-    # Binder is deliberately NOT touched: Ubuntu ships it as modules with
-    #   binderfs and dynamic devices, which is the cleaner container model.
+    # - IKCONFIG + IKCONFIG_PROC expose the running kernel's config at
+    #   /proc/config.gz. libbpf needs it to resolve kconfig externs when
+    #   loading BPF objects; without it every scx scheduler fails with
+    #   EINVAL on this kernel (Ubuntu disables IKCONFIG entirely, and the
+    #   EL packaging does not ship /boot/config-* either). RHEL/Fedora
+    #   ship both, so this aligns with the EL target.
+    # - ANDROID_BINDER_DEVICES is reset to the kernel upstream default.
+    #   Ubuntu empties it, but the upstream waydroid integration
+    #   (dev-binderfs.mount plus its /dev symlink setup) is designed around
+    #   the pre-created binder/hwbinder/vndbinder nodes, and this project's
+    #   original el mode set the same string deliberately. The binder
+    #   modules themselves stay exactly as Ubuntu ships them.
     # CONFIG_CRYPTO_FIPS is deliberately not enabled: the kernel symbol
     # alone does not provide FIPS compliance without the certified RHEL
     # userspace crypto stack.
     "$SRC/scripts/config" --file "$OUT/.config" \
         --set-str LSM 'lockdown,yama,integrity,selinux,bpf,landlock' \
         --set-str SYSTEM_TRUSTED_KEYS '' \
-        --set-str SYSTEM_REVOCATION_KEYS ''
+        --set-str SYSTEM_REVOCATION_KEYS '' \
+        --enable IKCONFIG \
+        --enable IKCONFIG_PROC \
+        --set-str ANDROID_BINDER_DEVICES 'binder,hwbinder,vndbinder'
 else
     # Deliberate project addition: Android binder, C implementation, with binderfs.
     "$SRC/scripts/config" --file "$OUT/.config" \
