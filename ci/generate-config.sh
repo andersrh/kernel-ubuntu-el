@@ -46,12 +46,17 @@ if [ "$MODE" = ubuntu ]; then
     #   EINVAL on this kernel (Ubuntu disables IKCONFIG entirely, and the
     #   EL packaging does not ship /boot/config-* either). RHEL/Fedora
     #   ship both, so this aligns with the EL target.
-    # - ANDROID_BINDER_DEVICES is reset to the kernel upstream default.
-    #   Ubuntu empties it, but the upstream waydroid integration
+    # - Binder is built into the kernel (=y) rather than shipped as Ubuntu's
+    #   modules, and ANDROID_BINDER_DEVICES is reset to the kernel upstream
+    #   default. Ubuntu empties it, but the upstream waydroid integration
     #   (dev-binderfs.mount plus its /dev symlink setup) is designed around
     #   the pre-created binder/hwbinder/vndbinder nodes, and this project's
-    #   original el mode set the same string deliberately. The binder
-    #   modules themselves stay exactly as Ubuntu ships them.
+    #   original el mode both set the same string and enabled the driver
+    #   built-in. Modular binder cannot autoload (the module carries no
+    #   fs-binder alias, so dev-binderfs.mount fails at boot), and waydroid's
+    #   own fallback modprobe forces anbox-* node names that mismatch the
+    #   waydroid config - built-in removes that whole failure class with no
+    #   userspace configuration needed.
     # CONFIG_CRYPTO_FIPS is deliberately not enabled: the kernel symbol
     # alone does not provide FIPS compliance without the certified RHEL
     # userspace crypto stack.
@@ -61,6 +66,8 @@ if [ "$MODE" = ubuntu ]; then
         --set-str SYSTEM_REVOCATION_KEYS '' \
         --enable IKCONFIG \
         --enable IKCONFIG_PROC \
+        --enable ANDROID_BINDER_IPC \
+        --enable ANDROID_BINDERFS \
         --set-str ANDROID_BINDER_DEVICES 'binder,hwbinder,vndbinder'
 else
     # Deliberate project addition: Android binder, C implementation, with binderfs.
